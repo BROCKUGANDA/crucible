@@ -21,7 +21,7 @@ Code-level core (sandbox, SIWE, Argus) was sound; integration wiring had critica
 | F11 | Indexer never called `watch()` — `indexedTo=0` forever | `packages/indexer/src/server.ts` | — |
 | F12 | Argus never called `fetchArtifact`; missing sig = break-wins fraud; fingerprint pass-only | `packages/argus/src/argus.ts` | — |
 | F13 | `/engrams/evaluate` accepted any session's `verified:true` | `apps/api/src/engrams.ts` → keeper bearer only | — |
-| F14 | `EngramLocker` took/returned no tokens (strand risk) | `EngramLocker.sol` real custody | forge contract tests |
+| F14 | `EngramLocker` took/returned no tokens (strand risk) | `EngramLocker.sol` refuses all lock/unlock; see the locker ADR | 4 forge tests + ADR `docs/adr/engram-locker-decision.md` |
 | F15 | `stats.byRun` always empty; no hash chain | `collector.ts` coverage + SHA-256 chain | — |
 
 ## IP / server-side
