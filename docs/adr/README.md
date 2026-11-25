@@ -53,6 +53,7 @@ way it does and what would have to change to revisit it.
 | [0040](0040-a-revoked-key-must-not-come-back.md) | The organisation API keys are durable: a revoked key does not come back, and the hash is slow and salted | Accepted |
 | [0041](0041-an-api-key-reads-its-own-organisation-and-writes-nothing.md) | An API key reads its own organisation and writes nothing; a revoked key, a missing scope and another organisation are three different refusals | Accepted |
 | [0042](0042-engram-administration-is-the-owner-safe.md) | Engram administration belongs to the Owner Safe; the deployer key holds no permanent Engram privilege | Accepted |
+| [0043](0043-no-pause-or-roles-on-crucible-trials.md) | No pause or role-based admin on CrucibleTrials: the escrow keeps pull-only withdrawals and permissionless settlement | Proposed |
 | — | [Engram locker](engram-locker-decision.md) — disabled until a custodial design is audited | Accepted |
 
 **A numbering defect, recorded rather than papered over.** `0020` names two ADRs written a
