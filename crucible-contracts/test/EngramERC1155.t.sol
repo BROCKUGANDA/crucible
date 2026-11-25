@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {IERC1155} from "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 import {EngramERC1155} from "../contracts/EngramERC1155.sol";
+import {EngramDistributor} from "../contracts/EngramDistributor.sol";
 
 contract EngramERC1155Test is Test {
     EngramERC1155 public e;
@@ -17,6 +18,39 @@ contract EngramERC1155Test is Test {
         e = new EngramERC1155(admin, "ipfs://CID/{id}.json");
         vm.prank(admin);
         e.setMinter(minter, true);
+    }
+
+    /// Mirrors Deploy.s.sol: the deployer wires the distributor's minter role,
+    /// then hands administration to the Owner Safe and drops its own roles.
+    function testDeployHandoffLeavesNoDeployerPrivilege() public {
+        address deployer = address(this);
+        address ownerSafe = address(0x5A1E);
+        EngramERC1155 collection = new EngramERC1155(deployer, "ipfs://CID/{id}.json");
+        EngramDistributor distributor = new EngramDistributor(address(collection), ownerSafe);
+
+        collection.setMinter(address(distributor), true);
+        collection.grantRole(collection.DEFAULT_ADMIN_ROLE(), ownerSafe);
+        // Revoke the minter role FIRST: once the deployer's admin role is gone
+        // it can no longer call revokeRole at all.
+        collection.revokeRole(collection.MINTER_ROLE(), deployer);
+        collection.revokeRole(collection.DEFAULT_ADMIN_ROLE(), deployer);
+
+        assertTrue(collection.hasRole(collection.DEFAULT_ADMIN_ROLE(), ownerSafe));
+        assertTrue(collection.hasRole(collection.MINTER_ROLE(), address(distributor)));
+        assertFalse(collection.hasRole(collection.DEFAULT_ADMIN_ROLE(), deployer));
+        assertFalse(collection.hasRole(collection.MINTER_ROLE(), deployer));
+        assertEq(distributor.admin(), ownerSafe);
+
+        vm.expectRevert();
+        collection.setMinter(user, true);
+
+        // The Owner Safe administers through grantRole/revokeRole. setMinter
+        // itself is gated on MINTER_ROLE, which the distributor now holds.
+        bytes32 minterRole = collection.MINTER_ROLE();
+        vm.startPrank(ownerSafe);
+        collection.grantRole(minterRole, user);
+        vm.stopPrank();
+        assertTrue(collection.hasRole(minterRole, user));
     }
 
     function testMintAndBalance() public {

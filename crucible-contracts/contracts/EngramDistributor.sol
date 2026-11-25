@@ -21,7 +21,7 @@ contract EngramDistributor {
     struct Campaign {
         bytes32 merkleRoot;
         uint256 tokenId;
-        uint256 budget; // max claims
+        uint256 budget; // max summed token amount claimed across the campaign
         uint256 claimed;
         uint64 start;
         uint64 end;
@@ -51,8 +51,11 @@ contract EngramDistributor {
         _;
     }
 
-    constructor(address engram_) {
-        admin = msg.sender;
+    /// @param engram_ Token collection; zero disables the mint leg (tests/dry runs).
+    /// @param admin_  Governed administrator. Explicit, like CrucibleTrials' owner
+    ///                (ADR-0021): the deployer key must not inherit permanent privilege.
+    constructor(address engram_, address admin_) {
+        admin = admin_;
         engram = engram_;
     }
 

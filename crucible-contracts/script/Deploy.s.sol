@@ -107,7 +107,7 @@ contract Deploy is DevKeyScript {
         receipt.setMinter(address(trials));
         vm.stopBroadcast();
 
-        (engram, distributor) = _deployEngrams(pk);
+        (engram, distributor) = _deployEngrams(pk, ownerSafe);
 
         _report(address(alloy), address(trials));
         console.log("TreasurySafe", treasury);
@@ -136,13 +136,26 @@ contract Deploy is DevKeyScript {
     }
 
     /// EngramERC1155 → EngramDistributor, then the distributor gets the minter role.
+    /// Both take the Owner Safe as their admin (ADR-0021's explicit-owner pattern):
+    /// the deployer key must not hold permanent administrative privilege.
     /// (Separate frame so `run` stays under the 16-slot stack limit.)
-    function _deployEngrams(uint256 pk) internal returns (EngramERC1155 engram, EngramDistributor distributor) {
+    function _deployEngrams(uint256 pk, address ownerSafe)
+        internal
+        returns (EngramERC1155 engram, EngramDistributor distributor)
+    {
         string memory baseUri = vm.envOr("ENGRAM_BASE_URI", string("ipfs://crucible-engrams/"));
         vm.startBroadcast(pk);
+        // The deployer starts as Engram admin only to wire the distributor's
+        // minter role, then hands both roles to the Owner Safe in this same
+        // script. No deployer privilege survives the deployment.
         engram = new EngramERC1155(vm.addr(pk), baseUri);
-        distributor = new EngramDistributor(address(engram));
+        distributor = new EngramDistributor(address(engram), ownerSafe);
         engram.setMinter(address(distributor), true);
+        engram.grantRole(engram.DEFAULT_ADMIN_ROLE(), ownerSafe);
+        // Revoke the minter role FIRST: once the deployer's admin role is gone
+        // it can no longer call revokeRole at all.
+        engram.revokeRole(engram.MINTER_ROLE(), vm.addr(pk));
+        engram.revokeRole(engram.DEFAULT_ADMIN_ROLE(), vm.addr(pk));
         vm.stopBroadcast();
         console.log("EngramERC1155", address(engram));
         console.log("EngramDistributor", address(distributor));

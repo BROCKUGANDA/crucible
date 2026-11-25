@@ -9,6 +9,7 @@ contract EngramDistributorTest is Test {
     EngramDistributor public d;
     EngramERC1155 public token;
     address admin = address(0xA11CE);
+    address deployer = address(0xDEAD);
     address user = address(0xB0B);
     address userB = address(0xC0DE);
 
@@ -22,8 +23,8 @@ contract EngramDistributorTest is Test {
     }
 
     function setUp() public {
-        vm.prank(admin);
-        d = new EngramDistributor(address(0));
+        vm.prank(deployer);
+        d = new EngramDistributor(address(0), admin);
     }
 
     function testClaimSingleLeaf() public {
@@ -102,7 +103,7 @@ contract EngramDistributorTest is Test {
         token = new EngramERC1155(admin, "ipfs://CID/{id}.json");
         // distributor is engine room: admin wires it as the minter role.
         vm.prank(admin);
-        d = new EngramDistributor(address(token));
+        d = new EngramDistributor(address(token), admin);
         vm.prank(admin);
         token.setMinter(address(d), true);
 
@@ -175,9 +176,17 @@ contract EngramDistributorTest is Test {
         vm.expectRevert(EngramDistributor.NotAdmin.selector);
         d.createCampaign(leaf, 1001, 10, 0, type(uint64).max);
 
+        // The deployer holds no permanent privilege: the configured admin is the authority.
+        vm.prank(deployer);
+        vm.expectRevert(EngramDistributor.NotAdmin.selector);
+        d.createCampaign(leaf, 1001, 10, 0, type(uint64).max);
+
         vm.prank(admin);
         uint256 cid = d.createCampaign(leaf, 1001, 10, 0, type(uint64).max);
         vm.prank(user);
+        vm.expectRevert(EngramDistributor.NotAdmin.selector);
+        d.pauseCampaign(cid, true);
+        vm.prank(deployer);
         vm.expectRevert(EngramDistributor.NotAdmin.selector);
         d.pauseCampaign(cid, true);
     }
@@ -213,7 +222,7 @@ contract EngramDistributorTest is Test {
         vm.prank(admin);
         token = new EngramERC1155(admin, "ipfs://CID/{id}.json");
         vm.prank(admin);
-        d = new EngramDistributor(address(token));
+        d = new EngramDistributor(address(token), admin);
         vm.prank(admin);
         token.setMinter(address(d), true);
         vm.prank(admin);
