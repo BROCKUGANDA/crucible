@@ -2790,10 +2790,15 @@ Three mutations were each shown to turn the gate red and were reverted: `viewpor
 Web typecheck clean; 701 web tests pass (16 new); `next build --webpack` green on all 66 pages.
 Browser-verified at the real URL in Chromium at 390px and 768px, including that the hero rail
 fits inside the viewport and the `/trials` chips and search wrap rather than overflowing.
+After deploy (`v0.1.45`, main `08125e8`), the same three routes were measured in real Playwright
+WebKit and Firefox at 390px and 768px: **12/12 checks green** — HTTP 200, no horizontal page
+overflow, no unexpected console or page errors, and the sticky header's semi-opaque
+`color-mix()` background computed correctly in both engines. Screenshots were reviewed in all
+four engine/viewport pairs. The engines are Playwright's packaged WebKit/Firefox, not Apple
+Safari on a physical iOS device or a Gecko release channel build; that narrower distinction
+remains true, but the original "Safari and Firefox were not run here" gap is closed.
 
-**Still open, and named.** The cross-browser fixes are fallback *declarations* checked by a
-source gate, not measurements in WebKit or Gecko; Safari and Firefox were not run here. The
-`.chrome__main` top padding at ≤520px still guesses the wrapped header's height with `vh`
+**Still open, and named.** The `.chrome__main` top padding at ≤520px still guesses the wrapped header's height with `vh`
 (`styles/components.css`), and was left alone because its purpose was not established well
 enough to change safely — it needs a browser measurement at 320px before removal. The full
 `npm run verify:all` was red locally on two failures in the **uncommitted** sponsor-tenancy
