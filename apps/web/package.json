@@ -20,23 +20,23 @@
     "@crucible/site-index": "*",
     "@crucible/smith": "*",
     "@rainbow-me/rainbowkit": "^2.2.11",
-    "@safe-global/protocol-kit": "8.0.11",
+    "@safe-global/protocol-kit": "8.0.13",
     "@safe-global/types-kit": "4.0.1",
-    "@tanstack/react-query": "^5.104.5",
-    "@web3auth/modal": "11.4.3",
-    "next": "^16.4.3",
+    "@tanstack/react-query": "^5.108.4",
+    "@web3auth/modal": "11.5.1",
+    "next": "^16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "viem": "^2.57.10",
+    "viem": "^2.58.8",
     "wagmi": "^2.14.12"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.0",
+    "@playwright/test": "^1.65.2",
     "@resvg/resvg-js": "2.6.2",
-    "@types/node": "^26.6.5",
-    "@types/react": "^19.0.7",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.0.3",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }
