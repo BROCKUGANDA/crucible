@@ -55,11 +55,36 @@ describe("validateProfile", () => {
     ).toThrow(/requires REAL_VALUE_OPERATIONS=0/);
   });
 
-  it("refuses preview and production in this build, naming the gates", () => {
-    for (const profile of ["preview", "production"] as const) {
-      expect(() => validateProfile(profile, demo)).toThrow(
-        new RegExp(`${profile} is not implemented in this build`),
-      );
+  it("allows preview on Sepolia with a testnet RPC and real-value operations off", () => {
+    const preview = {
+      chainId: 11155111,
+      env: { RPC_URL: "https://sepolia.example", REAL_VALUE_OPERATIONS: "0" } as NodeJS.ProcessEnv,
+    };
+    expect(() => validateProfile("preview", preview)).not.toThrow();
+  });
+
+  it("refuses preview off Sepolia, without an RPC, or with real-value operations on", () => {
+    const ok = { RPC_URL: "https://sepolia.example", REAL_VALUE_OPERATIONS: "0" } as NodeJS.ProcessEnv;
+    expect(() => validateProfile("preview", { chainId: 31337, env: ok })).toThrow(/requires CHAIN_ID=11155111/);
+    expect(() => validateProfile("preview", { chainId: 11155111, env: { REAL_VALUE_OPERATIONS: "0" } as NodeJS.ProcessEnv })).toThrow(/requires RPC_URL/);
+    expect(() => validateProfile("preview", { chainId: 11155111, env: { ...ok, REAL_VALUE_OPERATIONS: "1" } })).toThrow(/requires REAL_VALUE_OPERATIONS=0/);
+  });
+
+  it("still refuses production, naming the gates", () => {
+    expect(() => validateProfile("production", demo)).toThrow(
+      /production is not implemented in this build/,
+    );
+  });
+});
+
+describe("production startup policy", () => {
+  it("does not treat an unset profile as an implicit production opt-in", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(() => validateProfile(resolveProfile(process.env.CRUCIBLE_PROFILE) ?? "production", { chainId: 31337, env: process.env })).toThrow();
+    } finally {
+      process.env.NODE_ENV = previous;
     }
   });
 });

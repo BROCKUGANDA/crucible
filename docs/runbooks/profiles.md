@@ -11,7 +11,7 @@ the code enforces.
 | Profile | Boots? | Invariants enforced at startup |
 |---|---|---|
 | `demo` (default) | yes | `CHAIN_ID=31337`; `REAL_VALUE_OPERATIONS=0`; the RPC's own `eth_chainId` must equal `CHAIN_ID`; `TRIALS_ADDRESS` must have bytecode (`verifyChainAtBoot`) |
-| `preview` | **no — refused** | needs Sepolia contracts, verified bytecode, durable PostgreSQL/object storage, separate testnet secrets |
+| `preview` | yes, on Sepolia | `CHAIN_ID=11155111`; `RPC_URL` set; `REAL_VALUE_OPERATIONS=0`; the RPC's own `eth_chainId` and the `TRIALS_ADDRESS` bytecode are still proven at boot. Operational gates (durable state, backups, on-call) remain the runbook's, and preview is not production |
 | `production` | **no — refused** | needs the signed deployment manifest, two verified Safes, audit sign-off, durable state, on-call and backup drills |
 
 The chain id is never taken from a client or from `NEXT_PUBLIC_*`; the API asks the
@@ -42,10 +42,11 @@ NEXT_PUBLIC_TRIALS_ADDRESS=0x...
 NEXT_PUBLIC_ALLOY_ADDRESS=0x...
 ```
 
-`preview.env` and `production.env` use the same keys with their own chain ids
-(11155111 / 1), their own contract addresses and their own secrets — and, in this build,
-the API refuses to boot with them. That refusal is the point: a profile that starts
-before its gates exist is a profile nobody can trust.
+`preview.env` uses the same keys with Sepolia's chain id (11155111), its own testnet
+contract addresses and its own secrets. The API boots with it when `RPC_URL` answers
+chain 11155111 and the trials contract has bytecode there. `production.env` (chain 1) is
+still refused in this build: a profile that starts before its gates exist is a profile
+nobody can trust.
 
 ## The compose overlay
 
@@ -68,10 +69,15 @@ docker compose --project-name crucible-demo \
 
 Never run `down -v` against a shared host project as a cleanup shortcut.
 
-## What still has to be true before preview/production are switched on
+## What still has to be true before preview is trusted or production is switched on
 
-The runbook's Stage B/C list, unchanged: signed deployment manifest, verified Safe
-owners/thresholds, external audit with findings closed, durable PostgreSQL + object
-storage, automated backups with a tested restore, alerts with a named on-call, and a
-mainnet preflight that exits 0 on the audited commit. Until then, `preview` and
-`production` refuse to boot on purpose.
+Preview now boots on Sepolia, but that is a configuration gate, not an operational
+one. Before anyone relies on a preview deployment: durable PostgreSQL + object
+storage, automated backups with a tested restore, alerts with a named on-call, and
+live devnet/testnet wallet flows exercised end to end (`docs/testing/TEST_STRATEGY.md`
+lists what is still unproven).
+
+Production adds the rest of the runbook's Stage C: signed deployment manifest,
+verified Safe owners/thresholds, external audit with findings closed, and a mainnet
+preflight that exits 0 on the audited commit. Until then, `production` refuses to
+boot on purpose.
