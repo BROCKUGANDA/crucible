@@ -39,10 +39,31 @@ import {
   type RunTransition,
   type WorkloadProfile,
   type RunContext,
+  type RequiredCheck,
 } from "@crucible/eval";
 import { verifiedSessionFromContext } from "./auth.js";
 import { IdempotencyStore, parseIdempotencyKey } from "./idempotency.js";
+import { createRunVerificationRoutes, type VerificationAttempt } from "./run-verification.js";
 import { WORKLOAD_PROFILES } from "./workload-profiles.js";
+
+export type AppealOutcome = "UPHELD" | "OVERTURNED" | "DISMISSED";
+
+/**
+ * One appeal against a provisional decision (§3.11).
+ *
+ * An appeal never rewrites the run's `report` or `scorecard`: it records what
+ * was disputed and how it was resolved, so the original decision can be read
+ * beside the decision that superseded it. `status` leaves `OPEN` exactly once.
+ */
+export type RunAppeal = {
+  id: string;
+  openedAt: number;
+  reason: string | null;
+  evidenceDigest: string | null;
+  status: "OPEN" | AppealOutcome;
+  resolvedAt: number | null;
+  resolutionNote: string | null;
+};
 
 type RunRecord = {
   runId: string;
@@ -69,9 +90,15 @@ type RunRecord = {
   manifest: unknown;
   scorecard?: unknown;
   report?: unknown;
+  /** The requirement set the run was prepared under; verification re-derives against it. */
+  requirements?: readonly RequiredCheck[];
   createdAt: number;
   /** the verified session address that created the run; the only reader of the record */
   createdBy: string;
+  /** Appeals against the decision, oldest first. Never folded into `report`. */
+  appeals: RunAppeal[];
+  /** Independent verification attempts, appended and never rewritten. */
+  verifications: VerificationAttempt[];
 };
 
 const runs = new Map<string, RunRecord>();
@@ -105,6 +132,21 @@ export interface WorkloadDeps {
   allowClientEvidence?: boolean;
   /** An injected clock, so deadline and idempotency tests are deterministic. */
   now?: () => number;
+  /**
+   * Decide an appeal.
+   *
+   * There is no juror credential on this route, so the caller may never
+   * supply the outcome. A deployment with an adjudicator wires it here and
+   * that function owns the role check; with none wired the conservative rule
+   * applies and the appeal is dismissed, restoring the final result.
+   */
+  adjudicate?: (input: {
+    runId: string;
+    appeal: RunAppeal;
+    caller: string;
+    report: unknown;
+    scorecard: unknown;
+  }) => AppealOutcome | Promise<AppealOutcome>;
 }
 
 function ctx(body: Record<string, unknown>, profile: WorkloadProfile, now: number): RunContext {
@@ -134,6 +176,23 @@ export function createWorkloadRoutes(deps: WorkloadDeps = {}): Hono {
   const now = deps.now ?? (() => Date.now());
   /** Client-supplied evidence is never acceptable on a production host. */
   const allowClientEvidence = (deps.allowClientEvidence ?? false) && !isProduction();
+  /**
+   * Record one move on a stored run.
+   *
+   * The same guard the create path uses: an illegal move throws at the line
+   * that caused it rather than leaving a plausible-looking record behind.
+   */
+  const recordMove = (r: RunRecord, to: RunState, reason?: string): void => {
+    assertRunTransition(r.state, to);
+    r.transitions.push({
+      sequence: r.transitions.length + 1,
+      from: r.state,
+      to,
+      at: now(),
+      ...(reason ? { reason } : {}),
+    });
+    r.state = to;
+  };
 
   app.get("/workloads", (c) => c.json({ workloads: listAdapters() }));
 
@@ -261,10 +320,15 @@ export function createWorkloadRoutes(deps: WorkloadDeps = {}): Hono {
           ? { id: "data-etl", version: "v1", dimensions: [{ id: "schema_correctness", weight: 0.2 }] }
           : { id: "autonomous-finance", version: "v1", dimensions: [{ id: "policy_compliance", weight: 0.25 }] };
     const scorecard = await adapter.score(report, rubric as never);
-    // A scored run reaches PROVISIONAL_RESULT, not FINAL_RESULT: the dispute
-    // window in §2.2 has not opened, and calling a provisional result final is
-    // exactly the shortcut the machine exists to prevent.
-    if (verifiedState === "SCORING") move("PROVISIONAL_RESULT", "scored; the dispute window has not opened");
+    // A scored run reaches PROVISIONAL_RESULT, not FINAL_RESULT: the decision
+    // is still open to appeal, and calling a provisional result final is
+    // exactly the shortcut the machine exists to prevent. The dispute window
+    // opens at once: §2.2's window is a state the run sits in until an appeal
+    // arrives, not a timer this process invents.
+    if (verifiedState === "SCORING") {
+      move("PROVISIONAL_RESULT", "scored; the dispute window has not opened");
+      move("DISPUTE_WINDOW", "the dispute window is open");
+    }
     const withheldReason = withheldReasonFor(report.status as never);
 
     const record: RunRecord = {
@@ -285,6 +349,9 @@ export function createWorkloadRoutes(deps: WorkloadDeps = {}): Hono {
       scorecard,
       createdAt: now(),
       createdBy: creator,
+      appeals: [],
+      requirements: prepared.requirements,
+      verifications: [],
     };
     runs.set(runCtx.runId, record);
     if (idempotencyKey) idempotency.set(creator, idempotencyKey, runCtx.runId);
@@ -350,6 +417,150 @@ export function createWorkloadRoutes(deps: WorkloadDeps = {}): Hono {
       return c.json({ error: "run not found", code: "not-found" }, 404);
     }
     return c.json({ runId: r.runId, artifacts: r.artifacts });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Appeals (§3.11)                                                     */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * File an appeal against a provisional decision.
+   *
+   * Only the run's creator, and only while the dispute window is open: that
+   * state is what says the decision may still change. The appeal is appended,
+   * never merged into the report, so the original decision stays readable
+   * exactly as it was made.
+   */
+  app.post("/runs/:runId/appeals", async (c) => {
+    const session = verifiedSessionFromContext(c);
+    if (!session) return c.json({ error: "unauthenticated", code: "no-credential" }, 401);
+    const r = runs.get(c.req.param("runId"));
+    // A stranger learns nothing: 404, exactly like the read routes.
+    if (!r || r.createdBy !== session.payload.address.toLowerCase()) {
+      return c.json({ error: "run not found", code: "not-found" }, 404);
+    }
+    const raw = await c.req.text();
+    let body: Record<string, unknown> = {};
+    if (raw.trim()) {
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return c.json({ error: "invalid body" }, 400);
+      }
+    }
+    if (body.reason !== undefined && typeof body.reason !== "string") {
+      return c.json({ error: "reason must be a string", code: "bad-request" }, 400);
+    }
+    if (body.evidenceDigest !== undefined && typeof body.evidenceDigest !== "string") {
+      return c.json({ error: "evidenceDigest must be a string", code: "bad-request" }, 400);
+    }
+    if (r.state !== "DISPUTE_WINDOW") {
+      return c.json(
+        {
+          error: "the run is not in its dispute window",
+          code: "illegal-transition",
+          from: r.state,
+          to: "DISPUTED",
+        },
+        409,
+      );
+    }
+    const at = now();
+    const reason = (body.reason as string | undefined) ?? null;
+    recordMove(r, "DISPUTED", `appeal filed${reason ? `: ${reason}` : ""}`);
+    const appeal: RunAppeal = {
+      id: `appeal-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      openedAt: at,
+      reason,
+      evidenceDigest: (body.evidenceDigest as string | undefined) ?? null,
+      status: "OPEN",
+      resolvedAt: null,
+      resolutionNote: null,
+    };
+    r.appeals.push(appeal);
+    return c.json({ appeal, run: r }, 201);
+  });
+
+  /**
+   * Resolve the open appeal.
+   *
+   * The outcome is computed, never accepted from the caller: this route has
+   * no juror role, so a body-supplied verdict would be self-adjudication. A
+   * deployment with an adjudicator injects it into `WorkloadDeps.adjudicate`
+   * (and that function owns the role check); without one the conservative
+   * rule applies and the appeal is dismissed, restoring the final result.
+   *
+   * Either way the run's original `report` and `scorecard` are untouched: an
+   * overturn is recorded as a `SUPERSEDED` state plus the resolved appeal
+   * entry, not as a rewritten report.
+   */
+  app.post("/runs/:runId/appeals/resolve", async (c) => {
+    const session = verifiedSessionFromContext(c);
+    if (!session) return c.json({ error: "unauthenticated", code: "no-credential" }, 401);
+    const caller = session.payload.address.toLowerCase();
+    const r = runs.get(c.req.param("runId"));
+    if (!r || r.createdBy !== caller) {
+      return c.json({ error: "run not found", code: "not-found" }, 404);
+    }
+    const raw = await c.req.text();
+    let body: Record<string, unknown> = {};
+    if (raw.trim()) {
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return c.json({ error: "invalid body" }, 400);
+      }
+    }
+    // The verdict is the server's. Refused rather than ignored, so a caller
+    // that thinks it is adjudicating is told it is not.
+    for (const forbidden of ["outcome", "status", "verdict", "score"]) {
+      if (body[forbidden] !== undefined) {
+        return c.json(
+          {
+            error: `"${forbidden}" is decided by the adjudicator and may not be supplied by a caller`,
+            code: "stamp_client_verdict_refused",
+          },
+          400,
+        );
+      }
+    }
+    if (body.note !== undefined && typeof body.note !== "string") {
+      return c.json({ error: "note must be a string", code: "bad-request" }, 400);
+    }
+    if (r.state !== "DISPUTED") {
+      return c.json(
+        { error: "the run has no open dispute", code: "illegal-transition", from: r.state, to: "SUPERSEDED" },
+        409,
+      );
+    }
+    let appeal: RunAppeal | undefined;
+    for (let index = r.appeals.length - 1; index >= 0; index -= 1) {
+      if (r.appeals[index]!.status === "OPEN") {
+        appeal = r.appeals[index];
+        break;
+      }
+    }
+    if (!appeal) {
+      return c.json({ error: "the run has no open appeal", code: "no-open-appeal" }, 409);
+    }
+    const outcome: AppealOutcome = deps.adjudicate
+      ? await deps.adjudicate({
+          runId: r.runId,
+          appeal,
+          caller,
+          report: r.report,
+          scorecard: r.scorecard,
+        })
+      : "DISMISSED";
+    appeal.status = outcome;
+    appeal.resolvedAt = now();
+    appeal.resolutionNote = (body.note as string | undefined) ?? null;
+    if (outcome === "OVERTURNED") {
+      recordMove(r, "SUPERSEDED", "the appeal was overturned");
+    } else {
+      recordMove(r, "FINAL_RESULT", `the appeal was ${outcome.toLowerCase()}; the original decision stands`);
+    }
+    return c.json({ appeal, run: r });
   });
 
   /* ------------------------------------------------------------------ */
@@ -508,7 +719,20 @@ export function createWorkloadRoutes(deps: WorkloadDeps = {}): Hono {
       return c.json({ error: (err as Error).message, code: "provider_error" }, 502);
     }
   });
-
+  // Independent verification reads the run store through the same closures,
+  // so it cannot see a run these routes would not serve.
+  app.route(
+    "/",
+    createRunVerificationRoutes({
+      getRun: (runId) => runs.get(runId),
+      recordVerification: (runId, attempt) => {
+        const run = runs.get(runId);
+        if (!run) return;
+        (run.verifications ??= []).push(attempt);
+      },
+      now,
+    }),
+  );
   return app;
 }
 

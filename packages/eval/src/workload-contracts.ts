@@ -3,6 +3,8 @@
  * Blueprint §2/WP0. One Trial/Run system; workload profiles are adapters,
  * not separate products. Adapter never selects tenant/run/score/reward.
  */
+import { sha256 } from "@crucible/crypto";
+
 
 export type WorkloadProfile =
   | "SOFTWARE_ENGINEERING"
@@ -141,6 +143,18 @@ export interface ExecutionManifest {
   artifactDigests: string[];
   verificationReportDigest?: string;
   scorecardId?: string;
+  // §2.3 fields. Optional so a manifest can be built before the run knows
+  // them, but when present each one is checked rather than trusted.
+  agentId?: string;
+  agentVersion?: string;
+  modelProvider?: string;
+  modelName?: string;
+  modelVersion?: string;
+  datasetDigest?: string;
+  harnessVersion?: string;
+  hiddenTestsCommitment?: string;
+  networkPolicy?: "deny" | "allowlist";
+  deadlineAt?: string;
 }
 
 export interface WorkloadAdapter<Input = unknown, Output = unknown> {
@@ -179,6 +193,12 @@ const TRANSITIONS: Record<string, string[]> = {
   SCORING: ["PROVISIONAL_RESULT", "FAILED_INFRASTRUCTURE"],
   PROVISIONAL_RESULT: ["DISPUTE_WINDOW", "FINAL_RESULT", "DISPUTED"],
   DISPUTE_WINDOW: ["FINAL_RESULT", "DISPUTED"],
+  // `DISPUTED` was terminal: a dispute had nowhere to go. §3.11 requires an
+  // adjudication to PRESERVE the original decision and publish a superseding
+  // one, so a disputed run must be able to resolve. Overturning supersedes it;
+  // upholding or dismissing the appeal restores the final result. It is
+  // therefore no longer in TERMINAL, while SUPERSEDED stays terminal.
+  DISPUTED: ["SUPERSEDED", "FINAL_RESULT"],
   FINAL_RESULT: ["REWARD_PENDING", "SUPERSEDED"],
   REWARD_PENDING: ["RECONCILED"],
   RECONCILED: [],
@@ -188,7 +208,7 @@ const TRANSITIONS: Record<string, string[]> = {
 const TERMINAL = new Set<string>([
   "REJECTED_TASK", "CANCELLED", "FAILED_INFRASTRUCTURE", "FAILED_PARTICIPANT",
   "TIMED_OUT", "RESOURCE_LIMIT_EXCEEDED", "POLICY_VIOLATION", "EVIDENCE_INCOMPLETE",
-  "ABSTAINED", "DISPUTED", "SUPERSEDED", "RECONCILED",
+  "ABSTAINED", "SUPERSEDED", "RECONCILED",
 ]);
 
 export function canTransition(from: RunState, to: RunState): boolean {
@@ -259,6 +279,15 @@ export function runStateForVerification(
   }
 }
 
+/** A content digest as the rest of the system writes them. */
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/i;
+/** An image reference pinned by digest: `repo@sha256:…` or a bare `sha256:…`. */
+function isPinnedImageDigest(value: string): boolean {
+  return /@sha256:[0-9a-f]{64}$/i.test(value) || /^sha256:[0-9a-f]{64}$/i.test(value);
+}
+/** A timestamp in ISO-8601 form (date, time, optional fraction and offset). */
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 /** Manifest must pin run/attempt/tenant/trial/revision + digests. */
 export function validateManifest(m: ExecutionManifest): string[] {
   const errs: string[] = [];
@@ -269,7 +298,42 @@ export function validateManifest(m: ExecutionManifest): string[] {
   if (!m.trialRevisionId) errs.push("trialRevisionId required");
   if (!m.taskDigest) errs.push("taskDigest required");
   if (!m.runnerImageDigest) errs.push("runnerImageDigest required");
+  else if (!isPinnedImageDigest(m.runnerImageDigest)) {
+    errs.push("runnerImageDigest must be pinned by digest (@sha256:… or sha256:…), not a floating tag");
+  }
   if (!m.evaluatorVersion) errs.push("evaluatorVersion required");
   if (!m.rubricVersion) errs.push("rubricVersion required");
+  if (m.hiddenTestsCommitment !== undefined && !SHA256_DIGEST.test(m.hiddenTestsCommitment)) {
+    errs.push("hiddenTestsCommitment must be a sha256 digest");
+  }
+  if (m.deadlineAt !== undefined && (!ISO_TIMESTAMP.test(m.deadlineAt) || Number.isNaN(Date.parse(m.deadlineAt)))) {
+    errs.push("deadlineAt must be an ISO timestamp");
+  }
   return errs;
+}
+
+/**
+ * The manifest's identity: SHA-256 over its canonical JSON.
+ *
+ * Canonical means sorted keys and no insignificant whitespace, so two
+ * manifests that differ only in key insertion order hash equal, and any
+ * changed field changes the digest. A manifest is what a run is reproduced
+ * from, so its digest has to be a function of its content, not of the order
+ * somebody happened to build the object in.
+ */
+export function manifestDigest(m: ExecutionManifest): string {
+  return `sha256:${sha256(canonicalJson(m))}`;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+  return `{${entries.join(",")}}`;
 }

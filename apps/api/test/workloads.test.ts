@@ -81,7 +81,7 @@ function assertLegalPath(events: Event[]) {
 describe("POST /v1/runs records a legal lifecycle", () => {
   beforeEach(() => __resetRunsForTests());
 
-  it("goes queued → … → provisional result on a passing run", async () => {
+  it("goes queued → … → provisional result → dispute window on a passing run", async () => {
     const instance = app();
     const res = await instance.request("/v1/runs", {
       method: "POST",
@@ -101,7 +101,7 @@ describe("POST /v1/runs records a legal lifecycle", () => {
     expect(res.status).toBe(201);
     const body = (await res.json()) as { run: { runId: string; status: string; state: string } };
     expect(body.run.status).toBe("PASS");
-    expect(body.run.state).toBe("PROVISIONAL_RESULT");
+    expect(body.run.state).toBe("DISPUTE_WINDOW");
 
     const events = await instance.request(`/v1/runs/${body.run.runId}/events`, {
       headers: { cookie: cookieFor(CREATOR) },
@@ -110,7 +110,9 @@ describe("POST /v1/runs records a legal lifecycle", () => {
     const log = (await events.json()) as { state: string; events: Event[] };
     assertLegalPath(log.events);
     expect(log.events[0]!.from).toBe("QUEUED");
-    expect(log.events.at(-1)!.to).toBe("PROVISIONAL_RESULT");
+    expect(log.events.at(-1)!.to).toBe("DISPUTE_WINDOW");
+    // The window opens after the provisional result, never instead of it.
+    expect(log.events.at(-2)!.to).toBe("PROVISIONAL_RESULT");
     // The verify step is in the record, not inferred from the final status.
     expect(log.events.some((e) => e.to === "VERIFYING")).toBe(true);
   });
@@ -180,5 +182,197 @@ describe("POST /v1/runs records a legal lifecycle", () => {
     // The adapter executed nothing and says so; an empty list is the answer, not
     // an omission the caller has to guess at.
     expect(Array.isArray(body.artifacts)).toBe(true);
+  });
+});
+
+describe("appeals preserve the original decision (§3.11)", () => {
+  beforeEach(() => __resetRunsForTests());
+
+  const STRANGER = "0x2222222222222222222222222222222222222222";
+
+  async function scoredRun(instance: Hono) {
+    const res = await instance.request("/v1/runs", {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({
+        profile: "SOFTWARE_ENGINEERING",
+        task: task(),
+        evidence: ENGINEERING_REQUIREMENTS.map((requirement) => ({
+          id: requirement.id,
+          passed: true,
+          detail: `${requirement.id} passed`,
+        })),
+      }),
+    });
+    const body = (await res.json()) as {
+      run: { runId: string; state: string };
+      report: { reportDigest: string };
+    };
+    return body;
+  }
+
+  it("opens the dispute window after the provisional result", async () => {
+    const instance = app();
+    const { run } = await scoredRun(instance);
+    expect(run.state).toBe("DISPUTE_WINDOW");
+  });
+
+  it("accepts an appeal only from the dispute window", async () => {
+    const instance = app();
+    const { run } = await scoredRun(instance);
+
+    // A run that has never been scored is not in the window.
+    const unscored = await instance.request("/v1/runs", {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ profile: "SOFTWARE_ENGINEERING", task: task() }),
+    });
+    const unscoredBody = (await unscored.json()) as { run: { runId: string; state: string } };
+    expect(unscoredBody.run.state).toBe("EVIDENCE_INCOMPLETE");
+    const refused = await instance.request(`/v1/runs/${unscoredBody.run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "no window" }),
+    });
+    expect(refused.status).toBe(409);
+    const refusedBody = (await refused.json()) as { code: string };
+    expect(refusedBody.code).toBe("illegal-transition");
+
+    // From the window it is accepted, and a second appeal is refused: the run
+    // has left the window for DISPUTED.
+    const first = await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "the score ignored a passing check" }),
+    });
+    expect(first.status).toBe(201);
+    const second = await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "again" }),
+    });
+    expect(second.status).toBe(409);
+  });
+
+  it("is creator-only, 404 for a stranger", async () => {
+    const instance = app();
+    const { run } = await scoredRun(instance);
+    const res = await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(STRANGER), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "not mine" }),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it("leaves the original report digest unchanged after an appeal", async () => {
+    const instance = app();
+    const { run, report } = await scoredRun(instance);
+    const originalDigest = report.reportDigest;
+
+    const appealed = await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "recheck", evidenceDigest: "sha256:" + "c".repeat(64) }),
+    });
+    expect(appealed.status).toBe(201);
+
+    const resolved = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ note: "reviewed" }),
+    });
+    expect(resolved.status).toBe(200);
+
+    const read = await instance.request(`/v1/runs/${run.runId}`, {
+      headers: { cookie: cookieFor(CREATOR) },
+    });
+    const body = (await read.json()) as {
+      run: {
+        state: string;
+        report: { reportDigest: string };
+        scorecard: unknown;
+        appeals: { status: string; resolutionNote: string | null }[];
+      };
+    };
+    expect(body.run.report.reportDigest).toBe(originalDigest);
+    expect(body.run.scorecard).not.toBeNull();
+    expect(body.run.appeals).toHaveLength(1);
+    expect(body.run.appeals[0]!.status).toBe("DISMISSED");
+    expect(body.run.appeals[0]!.resolutionNote).toBe("reviewed");
+    // Dismissed: the original decision stands, so the run is final again.
+    expect(body.run.state).toBe("FINAL_RESULT");
+  });
+
+  it("records a superseding decision when the appeal is overturned", async () => {
+    const instance = new Hono();
+    instance.route(
+      "/v1",
+      createWorkloadRoutes({
+        allowClientEvidence: true,
+        adjudicate: () => "OVERTURNED",
+      }),
+    );
+    const { run, report } = await scoredRun(instance);
+    await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "wrong rubric" }),
+    });
+    const resolved = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+    });
+    expect(resolved.status).toBe(200);
+
+    const read = await instance.request(`/v1/runs/${run.runId}`, {
+      headers: { cookie: cookieFor(CREATOR) },
+    });
+    const body = (await read.json()) as {
+      run: { state: string; report: { reportDigest: string }; appeals: { status: string }[] };
+    };
+    expect(body.run.state).toBe("SUPERSEDED");
+    // The superseding decision is a state and an appeal record; the report it
+    // superseded is byte-for-byte the one that was published.
+    expect(body.run.report.reportDigest).toBe(report.reportDigest);
+    expect(body.run.appeals[0]!.status).toBe("OVERTURNED");
+  });
+
+  it("refuses a caller-supplied outcome and an illegal resolution", async () => {
+    const instance = app();
+    const { run } = await scoredRun(instance);
+
+    // No appeal yet: nothing to resolve.
+    const early = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+    });
+    expect(early.status).toBe(409);
+
+    await instance.request(`/v1/runs/${run.runId}/appeals`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ reason: "contest" }),
+    });
+    const stamped = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+      body: JSON.stringify({ outcome: "OVERTURNED" }),
+    });
+    expect(stamped.status).toBe(400);
+    const stampedBody = (await stamped.json()) as { code: string };
+    expect(stampedBody.code).toBe("stamp_client_verdict_refused");
+
+    // Resolving twice: the run has left DISPUTED.
+    const once = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+    });
+    expect(once.status).toBe(200);
+    const twice = await instance.request(`/v1/runs/${run.runId}/appeals/resolve`, {
+      method: "POST",
+      headers: { cookie: cookieFor(CREATOR), "content-type": "application/json" },
+    });
+    expect(twice.status).toBe(409);
   });
 });

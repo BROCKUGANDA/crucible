@@ -5,6 +5,7 @@ import {
   RunTransitionError,
   runStateForVerification,
   validateManifest,
+  manifestDigest,
   getAdapter,
   listAdapters,
   validateEngineeringTask,
@@ -12,8 +13,20 @@ import {
   checkRows,
   validateMandate,
   riskCheck,
+  type ExecutionManifest,
   type RunContext,
 } from "../src/index.js";
+
+const RUNNER_DIGEST = `sha256:${"1".repeat(64)}`;
+
+/** A minimal manifest that passes validation; override one field per test. */
+const manifest = (over: Partial<ExecutionManifest> = {}): ExecutionManifest => ({
+  runId: "r", attemptId: "a", tenantId: "t", trialId: "tr", trialRevisionId: "v",
+  workloadProfile: "SOFTWARE_ENGINEERING", adapterVersion: "1", taskDigest: "d",
+  runnerImageDigest: RUNNER_DIGEST, evaluatorVersion: "e", rubricVersion: "r",
+  startedAt: 0, artifactDigests: [],
+  ...over,
+});
 
 const ctx = (): RunContext => ({
   runId: "run_1",
@@ -22,7 +35,7 @@ const ctx = (): RunContext => ({
   trialId: "trial_1",
   trialRevisionId: "rev_1",
   workloadProfile: "SOFTWARE_ENGINEERING",
-  environmentDigest: "sha256:runner",
+  environmentDigest: RUNNER_DIGEST,
   deadlineAt: new Date(Date.now() + 60000).toISOString(),
   idempotencyKey: "idem_1",
   abortSignal: new AbortController().signal,
@@ -58,12 +71,59 @@ describe("workload contracts (WP0)", () => {
     expect(validateManifest({
       runId: "r", attemptId: "a", tenantId: "t", trialId: "tr", trialRevisionId: "v",
       workloadProfile: "SOFTWARE_ENGINEERING", adapterVersion: "1", taskDigest: "d",
-      runnerImageDigest: "img", evaluatorVersion: "e", rubricVersion: "r",
+      runnerImageDigest: RUNNER_DIGEST, evaluatorVersion: "e", rubricVersion: "r",
       startedAt: 0, artifactDigests: [],
     })).toEqual([]);
     expect(validateManifest({ runId: "" } as never).length).toBeGreaterThan(0);
   });
 
+  it("rejects a runner image that is not pinned by digest", () => {
+    const errs = validateManifest(manifest({ runnerImageDigest: "registry.example/runner:latest" }));
+    expect(errs.some((e) => e.includes("runnerImageDigest"))).toBe(true);
+    expect(validateManifest(manifest({ runnerImageDigest: `registry.example/runner@sha256:${"a".repeat(64)}` }))).toEqual([]);
+  });
+
+  it("rejects a hidden-test commitment that is not a sha256 digest", () => {
+    expect(validateManifest(manifest({ hiddenTestsCommitment: "deadbeef" }))).toContain(
+      "hiddenTestsCommitment must be a sha256 digest",
+    );
+    expect(validateManifest(manifest({ hiddenTestsCommitment: `sha256:${"b".repeat(64)}` }))).toEqual([]);
+  });
+
+  it("rejects a deadline that is not an ISO timestamp", () => {
+    expect(validateManifest(manifest({ deadlineAt: "tomorrow" }))).toContain("deadlineAt must be an ISO timestamp");
+  });
+
+  it("accepts a fully pinned manifest", () => {
+    const full = manifest({
+      agentId: "agent-1",
+      agentVersion: "2.0.0",
+      modelProvider: "openai",
+      modelName: "gpt-x",
+      modelVersion: "2026-01-01",
+      datasetDigest: `sha256:${"2".repeat(64)}`,
+      harnessVersion: "1.0.0",
+      hiddenTestsCommitment: `sha256:${"3".repeat(64)}`,
+      networkPolicy: "deny",
+      deadlineAt: "2026-12-07T12:00:00.000Z",
+      endedAt: 100,
+      verificationReportDigest: `sha256:${"4".repeat(64)}`,
+      scorecardId: "scorecard-1",
+    });
+    expect(validateManifest(full)).toEqual([]);
+  });
+
+  it("hashes manifests canonically: key order does not matter, content does", () => {
+    const ordered = manifest({ modelProvider: "p", modelName: "n", modelVersion: "1" });
+    const reordered: ExecutionManifest = {
+      modelVersion: "1",
+      modelName: "n",
+      modelProvider: "p",
+      ...manifest(),
+    };
+    expect(manifestDigest(reordered)).toBe(manifestDigest(ordered));
+    expect(manifestDigest({ ...ordered, modelVersion: "2" })).not.toBe(manifestDigest(ordered));
+  });
   it("adapter registry covers all profiles incl. Solana engineering", () => {
     expect(listAdapters()).toHaveLength(4);
     expect(getAdapter("SOFTWARE_ENGINEERING").profile).toBe("SOFTWARE_ENGINEERING");
@@ -105,7 +165,7 @@ describe("software engineering (WP1)", () => {
       rubricId: "r",
     }, ctx());
     expect(prep.manifest.runId).toBe("run_1");
-    expect(prep.manifest.runnerImageDigest).toBe("sha256:runner");
+    expect(prep.manifest.runnerImageDigest).toBe(RUNNER_DIGEST);
   });
 });
 

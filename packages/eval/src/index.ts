@@ -5,6 +5,7 @@ export {
   nextStates,
   isTerminal,
   validateManifest,
+  manifestDigest,
   assertRunTransition,
   runStateForVerification,
   RunTransitionError,
