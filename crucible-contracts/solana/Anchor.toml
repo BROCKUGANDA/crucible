@@ -9,10 +9,13 @@ skip-lint = false
 # by `anchor keys sync` — the previous id belonged to the originating environment's
 # keypair, which never travelled with the artifacts. Localnet ids are per-environment;
 # the load-bearing pin is the toolchain below.
-work_escrow = "AnctSTeT8TNQ4riTxkh8Kh8hKpQGfmhQjhd3M15VaJAD"
+work_escrow = "CSxCDoN3BuyuCRpmHV7nucbdATnP2caXT8RDDW9h5QHj"
+crucible_arena = "7EJVeHunXW5Kd7H4PAxUhf3pFaxSuYPzQeTZNTxovNFh"
 
 [registry]
-url = "https://api.apr.dev"
+# No registry is needed: the program ids above are pinned explicitly and are
+# never resolved from the network. (The previous `https://api.apr.dev` host was
+# an unverified third-party registry and has been removed.)
 
 [provider]
 cluster = "Localnet"

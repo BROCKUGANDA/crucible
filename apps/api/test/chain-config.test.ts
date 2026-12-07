@@ -17,10 +17,19 @@ describe("chain-config", () => {
   });
 
   describe("resolveChainConfig", () => {
-    it("defaults to anvil when CHAIN_ENV is unset", () => {
+    it("defaults to anvil only on a local host", () => {
       const config = resolveChainConfig({});
       expect(config.chainEnv).toBe("anvil");
       expect(config.chainId).toBe(31337);
+      expect(resolveChainConfig({ RPC_URL: "http://127.0.0.1:8545", CHAIN_ID: "31337" }).chainEnv).toBe("anvil");
+    });
+
+    it("refuses to default to anvil on a non-local host", () => {
+      // A testnet host that forgot CHAIN_ENV would otherwise point at localhost:8545.
+      expect(() => resolveChainConfig({ TESTNET_RPC_URL: "https://sepolia.example" })).toThrow("CHAIN_ENV is required");
+      expect(() => resolveChainConfig({ RPC_URL: "https://rpc.example.org" })).toThrow("CHAIN_ENV is required");
+      expect(() => resolveChainConfig({ CHAIN_ID: "11155111" })).toThrow("CHAIN_ENV is required");
+      expect(() => resolveChainConfig({ MAINNET_RPC_URL: "https://eth.rpc" })).toThrow("CHAIN_ENV is required");
     });
 
     it("accepts anvil explicitly", () => {

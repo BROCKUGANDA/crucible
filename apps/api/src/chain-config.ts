@@ -97,10 +97,34 @@ let resolvedLimits: PilotLimits = DEFAULT_PILOT_LIMITS;
 /**
  * Resolve chain configuration from environment variables.
  * Throws if required configuration is missing for the target environment.
+ *
+ * `CHAIN_ENV` unset is only an Anvil default when the host looks local: no
+ * mainnet/testnet RPC, and a loopback (or absent) `RPC_URL` with no foreign
+ * `CHAIN_ID`. Anything else must name its environment, because the silent
+ * Anvil default would point a misconfigured testnet host at localhost:8545.
  */
+function looksLocal(env: Record<string, string | undefined>): boolean {
+  if (env.MAINNET_RPC_URL || env.TESTNET_RPC_URL) return false;
+  if (env.CHAIN_ID && env.CHAIN_ID !== "31337") return false;
+  const rpc = env.RPC_URL;
+  if (!rpc) return true;
+  try {
+    const host = new URL(rpc).hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "anvil";
+  } catch {
+    return false;
+  }
+}
+
 export function resolveChainConfig(
   env: Record<string, string | undefined> = process.env,
 ): ChainConfig {
+  if ((env.CHAIN_ENV ?? "").trim() === "" && !looksLocal(env)) {
+    throw new Error(
+      "CHAIN_ENV is required on a non-local host: set CHAIN_ENV to testnet or mainnet " +
+        "(anvil is only implied for a loopback RPC with no mainnet/testnet configuration)",
+    );
+  }
   const chainEnv = (env.CHAIN_ENV ?? "anvil").toLowerCase() as ChainEnvironment;
 
   if (!["anvil", "testnet", "mainnet"].includes(chainEnv)) {

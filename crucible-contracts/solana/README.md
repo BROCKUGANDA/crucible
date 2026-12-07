@@ -85,6 +85,23 @@ facts, not design decisions):
 3. **anchor 0.30+ ships no prebuilt binaries.** `cargo install` is the only
    path; budget 20+ minutes.
 
+## CI coverage, and why the Anchor suite is not in it
+
+`.github/workflows/ci.yml` typechecks and unit-tests the TypeScript Solana packages
+(`@crucible/stamp-solana`, `@crucible/chain`) but does not run `anchor test`. That is a
+recorded gap, not an oversight:
+
+- The pinned toolchain is a Rust `cargo install anchor-cli` (20+ minutes) plus the
+  v1.18.26 tarball and a localnet validator; the workflow has no Solana setup step.
+- `anchor test` needs a wallet keypair and a running `solana-test-validator`, and the
+  programs must be rebuilt with the platform-tools cargo on every run.
+- The suite is verified manually on the pinned Linux toolchain (see above); the
+  Windows developer host here has the Solana CLI and prebuilt programs but no Anchor
+  CLI.
+
+Until a CI job caches that toolchain, treat a change to `programs/**` as requiring a
+manual `anchor test` before merge, and say in the PR which gates ran.
+
 ## Deviation table — where this port differs, and why
 
 | # | Deviation | Reason |
@@ -125,3 +142,10 @@ facts, not design decisions):
 
 Keepers/cranks beyond expiry, cross-chain settlement bridges, and vault yield —
 all mainnet-era decisions; the demo needs exactly one permissionless crank.
+
+## Money-path status
+
+- `programs/work-escrow` is the canonical SPL-token escrow. Its typed contexts bind every vault PDA, mint, authority and payout owner; the protocol treasury is a program-derived PDA, not a funder-selected address. Settlement reads the post-CPI vault balance and enforces `deposited == vault + withdrawn + swept`.
+- `contracts/solana` at the repository root is an unsafe duplicate native-SOL experiment. Its workspace has no members and it must not be deployed.
+- `programs/crucible-arena` binds runner and attestor signatures to the program, trial identity, deadline, principals and every digest. It conserves cumulative `deposited - paid_out` across yield, timeout, expiry and settlement, validates each break PDA, supports O1/O2/O3 payouts, permissionless O8 refunds, and rent-preserving treasury withdrawal.
+- Arena break outcomes are currently recorded by the upgrade-authorized bootstrap authority. A decentralized Argus panel is not implemented; until it is audited and deployed, this is a centralized trust limitation and mainnet activation remains blocked. Unresolved disputes refund sponsor, agent and skeptics in full after the no-quorum deadline.
