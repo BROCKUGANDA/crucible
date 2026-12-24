@@ -15,7 +15,7 @@
   "dependencies": {
     "@crucible/smith": "*",
     "@hono/node-server": "^2.1.8",
-    "hono": "^4.6.14"
+    "hono": "^4.13.28"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
